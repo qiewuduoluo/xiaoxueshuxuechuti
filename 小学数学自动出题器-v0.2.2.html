@@ -246,11 +246,30 @@
           margin:6px 0;
           font-size:14px;
           color:var(--text-color);
+          line-height: 20px;
         }
 
         /* 打印时仅打印主题页（PDF 导出用我们自己的第二页，不走浏览器打印） */
         @media print{
           .remarks-area{ display:none; }
+        }
+
+        /* 区块操作条（在每个 h5 下面） */
+        .section-tools{
+          display:flex;
+          justify-content:flex-start;
+          gap:8px;
+          margin:-6px 0 8px;
+        }
+        .section-tools .btn{
+          padding:4px 10px;
+          border:1px solid var(--border-color);
+          background:#fff;
+          color:var(--text-color);
+        }
+        .section-tools .btn:hover{
+          border-color: var(--primary-color);
+          color: var(--primary-color);
         }
     </style>
 </head>
@@ -650,11 +669,97 @@
         // 收集带余数题的备注文本（如 "41. 46 ÷ 5 = 商 9 余 1"）
         let remarks = [];
 
+        // 收集某个 h5 所在"本区"（从该 h5 到下一个 h5 之间）的所有复选框
+        function collectSectionCheckboxes(h5){
+          const boxes = [];
+          let el = h5.nextElementSibling;
+          while (el && el.tagName !== 'H5') {
+            boxes.push(...el.querySelectorAll('.form-check-input'));
+            el = el.nextElementSibling;
+          }
+          return boxes;
+        }
+
+        // 在每个 tab-pane 的每个 h5 下方注入"本区全选"按钮（只注入一次）
+        function injectSectionSelectButtons(){
+          document.querySelectorAll('.tab-pane').forEach(pane => {
+            const headers = pane.querySelectorAll('h5');
+
+            if (headers.length > 0) {
+              // 常规：每个 h5 下方加"本区全选"
+              headers.forEach(h5 => {
+                if (h5.dataset.hasSelectAll === '1') return;
+
+                const tools = document.createElement('div');
+                tools.className = 'section-tools';
+
+                const btnAll = document.createElement('button');
+                btnAll.type = 'button';
+                btnAll.className = 'btn btn-sm';
+                btnAll.textContent = '本区全选';
+                btnAll.addEventListener('click', () => {
+                  collectSectionCheckboxes(h5).forEach(chk => chk.checked = true);
+                });
+
+                tools.appendChild(btnAll);
+                h5.insertAdjacentElement('afterend', tools);
+                h5.dataset.hasSelectAll = '1';
+              });
+            } else {
+              // 无 h5（如"学龄前"）：把整个 pane 视作一个区块，在顶部加按钮
+              if (pane.dataset.hasSelectAll === '1') return;
+
+              const tools = document.createElement('div');
+              tools.className = 'section-tools';
+
+              const btnAll = document.createElement('button');
+              btnAll.type = 'button';
+              btnAll.className = 'btn btn-sm';
+              btnAll.textContent = '本区全选';
+              btnAll.addEventListener('click', () => {
+                pane.querySelectorAll('.form-check-input').forEach(chk => chk.checked = true);
+              });
+
+              tools.appendChild(btnAll);
+              // 放在该 pane 的最前面
+              pane.insertAdjacentElement('afterbegin', tools);
+              pane.dataset.hasSelectAll = '1';
+            }
+          });
+        }
+
         // 判断字符串是否为"纯数字/小数"  用于区分是否需要进备注
         function isPureNumber(val){
           if (typeof val === 'number') return Number.isFinite(val);
           if (typeof val === 'string') return /^[+-]?\d+(\.\d+)?$/.test(val.trim());
           return false;
+        }
+
+        // 备注条目：自动拉高换行项的高度（拉高到单行的两倍）
+        function autoExpandRemarkRows(ol) {
+          if (!ol) return;
+          // 造一个隐藏样本，得到单行的实际高度
+          const probe = document.createElement('li');
+          probe.style.visibility = 'hidden';
+          probe.style.whiteSpace = 'nowrap';
+          probe.textContent = '测';
+          ol.appendChild(probe);
+          const one = probe.getBoundingClientRect().height || 20;
+          ol.removeChild(probe);
+
+          // 遍历每一条备注，凡是超过单行高度的，拉高到两倍
+          ol.querySelectorAll('li').forEach(li => {
+            const h = li.getBoundingClientRect().height;
+            if (h > one * 1.2) {
+              li.style.minHeight = (one * 2) + 'px';  // 拉高到两倍
+              li.style.paddingTop = '6px';
+              li.style.paddingBottom = '6px';
+            } else {
+              li.style.minHeight = '';
+              li.style.paddingTop = '';
+              li.style.paddingBottom = '';
+            }
+          });
         }
 
         // 渲染右侧备注 + 隐藏的打印页
@@ -684,6 +789,10 @@
             li2.textContent = txt;
             printList.appendChild(li2);
           });
+
+          // 生成完成后，根据内容长度自动拉高高度
+          autoExpandRemarkRows(list);
+          autoExpandRemarkRows(printList);
 
           // 平时隐藏，导出 PDF 时临时显示
           printPage.style.display = 'none';
@@ -1451,9 +1560,30 @@
 
         function generateQuestions() {
             try {
-                const selectedOptions = getSelectedOptions();
+                let selectedOptions = getSelectedOptions();
                 if (selectedOptions.length === 0) {
                     throw new Error('请至少选择一种题型！');
+                }
+
+                // —— 四年级兜底：屏蔽分数相关题型（只影响四年级页） —— //
+                const activePaneId = document.querySelector('.tab-pane.show.active')?.id || '';
+                if (activePaneId === 'grade4') {
+                  const blacklist = [
+                    'grade5-down-intdivfrac', 'grade5-down-fracadd', 'grade5-down-fracsub', 'grade5-down-fracmix',
+                    'grade6-up-fracmulint','grade6-up-fracmulfrac','grade6-up-fracmuldec',
+                    'grade6-up-fracdivint','grade6-up-fracdivfrac','grade6-up-fracdivdec','grade6-up-fracmixop'
+                  ];
+                  const before = selectedOptions.length;
+                  selectedOptions = selectedOptions.filter(opt => !blacklist.includes(opt.id) && !opt.id.includes('frac'));
+                  if (before !== selectedOptions.length) {
+                    showToast('已为四年级自动屏蔽分数相关题型', 'info');
+                  }
+                  
+                  // 兜底：如果四年级过滤后没有题型，直接提示并中断生成
+                  if (selectedOptions.length === 0) {
+                    showToast('四年级当前未选择可用题型', 'error');
+                    return;
+                  }
                 }
 
                 console.log('选中的题型:', selectedOptions); // 添加调试信息
@@ -1503,8 +1633,8 @@
                 const remarkItems = [];
                 questions.forEach((q, idx) => {
                   if (q.note) {
-                    // 形如：36. 655 ÷ 8 = 81.88（商 81 余 7）
-                    remarkItems.push(`${idx + 1}. ${q.question}${formatNumber(q.answer)}（${q.note}）`);
+                    // 形如：（36）655 ÷ 8 = 81.88（商 81 余 7）
+                    remarkItems.push(`（${idx + 1}）${q.question}${formatNumber(q.answer)}（${q.note}）`);
                   }
                 });
 
@@ -1534,14 +1664,17 @@
         }
 
         function getSelectedOptions() {
-            const options = [];
-            document.querySelectorAll('.form-check-input:checked').forEach(checkbox => {
-                options.push({
-                    id: checkbox.id,
-                    label: checkbox.nextElementSibling.textContent
-                });
+          const activePane = document.querySelector('.tab-pane.show.active');
+          if (!activePane) return [];
+
+          const options = [];
+          activePane.querySelectorAll('.form-check-input:checked').forEach(checkbox => {
+            options.push({
+                id: checkbox.id,
+                label: checkbox.nextElementSibling.textContent
             });
-            return options;
+          });
+          return options;
         }
 
         function generateUniqueQuestions(selectedOptions, count) {
@@ -1674,6 +1807,14 @@
             document.getElementById('saveAsImage').addEventListener('mouseenter', () => Lib.html2canvas());
             document.getElementById('exportExcel').addEventListener('mouseenter', () => Lib.xlsx());
             document.getElementById('exportPDF').addEventListener('mouseenter', () => { Lib.jspdf(); Lib.html2canvas(); });
+
+            // 注入区块全选按钮
+            injectSectionSelectButtons();
+
+            // 切换年级时，保证新面板里的按钮也被注入（若尚未注入）
+            document.querySelectorAll('#gradeTabs [data-bs-toggle="tab"]').forEach(btn => {
+                btn.addEventListener('shown.bs.tab', () => injectSectionSelectButtons());
+            });
         });
     </script>
 </body>
