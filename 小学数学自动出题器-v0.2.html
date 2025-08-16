@@ -5,9 +5,6 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>小学数学自动出题器</title>
     <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.1.3/dist/css/bootstrap.min.css" rel="stylesheet">
-    <script src="https://html2canvas.hertzen.com/dist/html2canvas.min.js"></script>
-    <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
-    <script src="https://unpkg.com/xlsx/dist/xlsx.full.min.js"></script>
     <style>
         :root {
             --primary-color: #1890FF;
@@ -219,6 +216,41 @@
         
         .toast.show {
             opacity: 1;
+        }
+
+        /* ===== 备注侧栏 + 打印页 ===== */
+        .workspace{
+          display:flex;
+          align-items:flex-start;
+          gap:16px;
+        }
+        .remarks-area{
+          width:320px;
+          background:#fff;
+          border-radius:8px;
+          padding:12px 16px;
+          box-shadow:0 2px 8px rgba(0,0,0,.1);
+          max-height:297mm;
+          overflow:auto;
+        }
+        .remarks-title{
+          color:var(--primary-color);
+          font-weight:600;
+          margin-bottom:8px;
+        }
+        .remarks-list{
+          margin:0;
+          padding-left:1.2em;
+        }
+        .remarks-list li{
+          margin:6px 0;
+          font-size:14px;
+          color:var(--text-color);
+        }
+
+        /* 打印时仅打印主题页（PDF 导出用我们自己的第二页，不走浏览器打印） */
+        @media print{
+          .remarks-area{ display:none; }
         }
     </style>
 </head>
@@ -561,14 +593,101 @@
             </div>
         </div>
 
-        <div class="result-area">
+        <div class="workspace">
+          <!-- 主题目页 -->
+          <div class="result-area" id="resultArea">
             <div id="questionList"></div>
+          </div>
+
+          <!-- 右侧备注侧栏（可滚动） -->
+          <aside class="remarks-area" id="remarksArea">
+            <div class="remarks-title">备注（带余数题）</div>
+            <ol id="remarksList" class="remarks-list">
+              <li>暂无备注项</li>
+            </ol>
+          </aside>
+        </div>
+
+        <!-- 隐藏的备注打印页（PDF 第二页专用，平时不显示） -->
+        <div class="result-area" id="remarksPrint" style="display:none">
+          <div class="result-title">备注（带余数题）</div>
+          <ol id="remarksPrintList" class="remarks-list"></ol>
         </div>
     </div>
 
     <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.1.3/dist/js/bootstrap.bundle.min.js"></script>
     <script>
+        // —— 轻量脚本加载器：仅在用到时插入 <script> —— //
+        const Lib = {
+            html2canvas: () => loadScriptOnce(
+                'https://html2canvas.hertzen.com/dist/html2canvas.min.js', 'html2canvas'
+            ),
+            jspdf: () => loadScriptOnce(
+                'https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js', 'jspdf' // 返回 window.jspdf
+            ),
+            xlsx: () => loadScriptOnce(
+                'https://unpkg.com/xlsx/dist/xlsx.full.min.js', 'XLSX'
+            )
+        };
+
+        const __loaded = {};
+        function loadScriptOnce(src, globalKey) {
+            if (__loaded[src]) return __loaded[src];               // 已经在加载/已加载
+            if (globalKey && window[globalKey]) return Promise.resolve(window[globalKey]); // 全局已有
+            __loaded[src] = new Promise((resolve, reject) => {
+                const s = document.createElement('script');
+                s.src = src;
+                s.async = true;
+                s.onload = () => resolve(globalKey ? window[globalKey] : true);
+                s.onerror = () => reject(new Error('加载失败：' + src));
+                document.head.appendChild(s);
+            });
+            return __loaded[src];
+        }
+
         let isAnswersVisible = false;
+
+        // 收集带余数题的备注文本（如 "41. 46 ÷ 5 = 商 9 余 1"）
+        let remarks = [];
+
+        // 判断字符串是否为"纯数字/小数"  用于区分是否需要进备注
+        function isPureNumber(val){
+          if (typeof val === 'number') return Number.isFinite(val);
+          if (typeof val === 'string') return /^[+-]?\d+(\.\d+)?$/.test(val.trim());
+          return false;
+        }
+
+        // 渲染右侧备注 + 隐藏的打印页
+        function renderRemarks(){
+          const list = document.getElementById('remarksList');
+          const printList = document.getElementById('remarksPrintList');
+          const printPage = document.getElementById('remarksPrint');
+
+          if (!list || !printList || !printPage) return;
+
+          list.innerHTML = '';
+          printList.innerHTML = '';
+
+          if (remarks.length === 0){
+            list.innerHTML = '<li>暂无备注项</li>';
+            // 打印页为空时可不显示；导出时会判断 remarks.length
+            printPage.style.display = 'none';
+            return;
+          }
+
+          remarks.forEach(txt=>{
+            const li = document.createElement('li');
+            li.textContent = txt;
+            list.appendChild(li);
+
+            const li2 = document.createElement('li');
+            li2.textContent = txt;
+            printList.appendChild(li2);
+          });
+
+          // 平时隐藏，导出 PDF 时临时显示
+          printPage.style.display = 'none';
+        }
 
         function showToast(message, type = 'info') {
             const toast = document.createElement('div');
@@ -594,17 +713,27 @@
             return Math.floor(Math.random() * (max - min + 1)) + min;
         }
 
-        function formatNumber(num) {
-            // 如果是字符串，先转换为数字
-            if (typeof num === 'string') {
-                num = parseFloat(num);
+        function formatNumber(val) {
+            // 空/undefined 直接返回空串，避免 NaN
+            if (val === undefined || val === null) return '';
+
+            // 已是有限数字
+            if (typeof val === 'number' && Number.isFinite(val)) {
+                return Number.isInteger(val) ? val : Number(val.toFixed(2));
             }
-            // 如果是整数，直接返回
-            if (Number.isInteger(num)) {
-                return num;
+
+            // 字符串：如果是"纯数字/小数"才格式化；否则原样返回（例如：'商 7 余 3'）
+            if (typeof val === 'string') {
+                const s = val.trim();
+                if (/^[+-]?\d+(\.\d+)?$/.test(s)) {
+                    const num = parseFloat(s);
+                    return Number.isInteger(num) ? num : Number(num.toFixed(2));
+                }
+                return val; // 非纯数字字符串，保持不变
             }
-            // 如果是小数，保留2位小数并四舍五入
-            return Number(num.toFixed(2));
+
+            // 其他类型，原样返回
+            return val;
         }
 
         function generateQuestion(type) {
@@ -1272,11 +1401,16 @@
         }
 
         function generateGrade4UpDivRemainder() {
-            const b = getRandomInt(2, 9);
-            const q = getRandomInt(2, 99);
-            const r = getRandomInt(1, b - 1);
-            const a = b * q + r;
-            return { question: `${a} ÷ ${b} = `, answer: `商 ${q} 余 ${r}` };
+          const b = getRandomInt(2, 9);
+          const q = getRandomInt(2, 99);
+          const r = getRandomInt(1, b - 1);
+          const a = b * q + r;
+          const decimal = a / b;                       // 数值答案（供主表显示）
+          return {
+            question: `${a} ÷ ${b} = `,
+            answer: decimal,                           // ★ 主表用数值
+            note: `商 ${q} 余 ${r}`                    // ★ 备注用"商…余…"
+          };
         }
 
         // === 四年级·多步运算（三数）===
@@ -1329,6 +1463,7 @@
 
                 console.log('生成的题目:', questions); // 添加调试信息
 
+                // ====== 渲染主表（不变）======
                 const table = document.createElement('table');
                 table.className = 'question-table';
                 
@@ -1346,12 +1481,12 @@
                     for (let j = 0; j < 3; j++) {
                         const cell = document.createElement('td');
                         if (i + j < questions.length) {
-                            const question = questions[i + j];
+                            const q = questions[i + j];
                             cell.innerHTML = `
                                 <span class="question-number">${i + j + 1}.</span>
                                 <span class="question-content">
-                                    ${question.question}
-                                    <span class="answer">${formatNumber(question.answer)}</span>
+                                    ${q.question}
+                                    <span class="answer">${formatNumber(q.answer)}</span>
                                 </span>
                             `;
                         }
@@ -1363,6 +1498,32 @@
                 const questionList = document.getElementById('questionList');
                 questionList.innerHTML = '';
                 questionList.appendChild(table);
+
+                // ====== 渲染备注（只抓带 note 的题目）======
+                const remarkItems = [];
+                questions.forEach((q, idx) => {
+                  if (q.note) {
+                    // 形如：36. 655 ÷ 8 = 81.88（商 81 余 7）
+                    remarkItems.push(`${idx + 1}. ${q.question}${formatNumber(q.answer)}（${q.note}）`);
+                  }
+                });
+
+                // 更新备注数组（供PDF导出使用）
+                remarks = remarkItems;
+
+                // 右侧面板
+                const side = document.getElementById('remarksList');
+                if (side) {
+                  side.innerHTML = remarkItems.length ? remarkItems.map(s => `<li>${s}</li>`).join('') : '<li>暂无备注项</li>';
+                }
+
+                // PDF 第二页容器
+                const printable = document.getElementById('remarksPrintList');
+                if (printable) {
+                  printable.innerHTML = remarkItems.length ? remarkItems.map(s => `<li>${s}</li>`).join('') : '<li>（无）</li>';
+                }
+                
+                renderRemarks();
                 
                 document.getElementById('showAnswers').style.display = 'inline-block';
                 showToast('题目生成成功！', 'success');
@@ -1417,78 +1578,88 @@
             document.getElementById('showAnswers').textContent = isAnswersVisible ? '隐藏答案' : '显示答案';
         }
 
-        function saveAsImage() {
-            html2canvas(document.querySelector('.result-area')).then(canvas => {
+        async function saveAsImage() {
+            try {
+                await Lib.html2canvas(); // 确保库已加载
+                const canvas = await html2canvas(document.querySelector('.result-area'));
                 const link = document.createElement('a');
                 link.download = '数学练习题.png';
                 link.href = canvas.toDataURL();
                 link.click();
-            });
+            } catch (error) {
+                showToast('保存图片失败：' + error.message, 'error');
+            }
         }
 
-        function exportToExcel() {
-            const wb = XLSX.utils.book_new();
-            const questions = [];
-            
-            document.querySelectorAll('.question-content').forEach((content, index) => {
-                const questionText = content.childNodes[0].textContent.trim();
-                const answerText = content.querySelector('.answer').textContent.trim();
-                questions.push({
-                    '序号': index + 1,
-                    '题目': questionText,
-                    '答案': answerText
+        async function exportToExcel() {
+            try {
+                const XLSX = await Lib.xlsx(); // 异步加载
+                const wb = XLSX.utils.book_new();
+                const questions = [];
+
+                document.querySelectorAll('.question-content').forEach((content, index) => {
+                    const questionText = content.childNodes[0].textContent.trim();
+                    const answerText = (content.querySelector('.answer')?.textContent || '').trim();
+                    questions.push({ '序号': index + 1, '题目': questionText, '答案': answerText });
                 });
-            });
-            
-            const ws = XLSX.utils.json_to_sheet(questions);
-            XLSX.utils.book_append_sheet(wb, ws, '数学练习题');
-            XLSX.writeFile(wb, '数学练习题.xlsx');
+
+                const ws = XLSX.utils.json_to_sheet(questions);
+                XLSX.utils.book_append_sheet(wb, ws, '数学练习题');
+                XLSX.writeFile(wb, '数学练习题.xlsx');
+                showToast('Excel导出成功！', 'success');
+            } catch (error) {
+                showToast('导出Excel失败：' + error.message, 'error');
+            }
         }
 
-        function exportToPDF() {
-            const { jsPDF } = window.jspdf;
-            const doc = new jsPDF();
-            
-            const resultArea = document.querySelector('.result-area');
-            const originalStyle = resultArea.style.backgroundColor;
-            resultArea.style.backgroundColor = 'white'; // 临时设置背景色为白色
-            
-            html2canvas(resultArea, {
-                backgroundColor: 'white',
-                scale: 2, // 提高清晰度
-                useCORS: true,
-                logging: false,
-                onclone: function(clonedDoc) {
-                    const clonedElement = clonedDoc.querySelector('.result-area');
-                    clonedElement.style.backgroundColor = 'white';
-                }
-            }).then(canvas => {
-                const imgData = canvas.toDataURL('image/jpeg', 1.0);
+        async function exportToPDF() {
+            try {
+                const { jsPDF } = await Lib.jspdf(); // 加载 jspdf
+                await Lib.html2canvas();              // 加载 html2canvas
+
+                const doc = new jsPDF('p', 'mm', 'a4');
                 const pageWidth = doc.internal.pageSize.getWidth();
                 const pageHeight = doc.internal.pageSize.getHeight();
-                const imgWidth = pageWidth - 20; // 留出页边距
-                const imgHeight = canvas.height * imgWidth / canvas.width;
-                
-                let heightLeft = imgHeight;
-                let position = 10; // 从顶部留出一些空间
-                
-                // 添加第一页
-                doc.addImage(imgData, 'JPEG', 10, position, imgWidth, imgHeight);
-                heightLeft -= (pageHeight - 20);
-                
-                // 如果内容超过一页，添加新页面
-                while (heightLeft >= 0) {
-                    position = heightLeft - imgHeight;
-                    doc.addPage();
+
+                const capture = el => html2canvas(el, { backgroundColor: 'white', scale: 2, useCORS: true, logging: false });
+                const addCanvasAsPages = (canvas) => {
+                    const imgData = canvas.toDataURL('image/jpeg', 1.0);
+                    const imgWidth = pageWidth - 20;
+                    const imgHeight = canvas.height * imgWidth / canvas.width;
+                    let heightLeft = imgHeight;
+                    let position = 10;
+
                     doc.addImage(imgData, 'JPEG', 10, position, imgWidth, imgHeight);
                     heightLeft -= (pageHeight - 20);
+                    while (heightLeft > 0) {
+                        position = heightLeft - imgHeight + 10;
+                        doc.addPage();
+                        doc.addImage(imgData, 'JPEG', 10, position, imgWidth, imgHeight);
+                        heightLeft -= (pageHeight - 20);
+                    }
+                };
+
+                // ① 主页面
+                const main = document.getElementById('resultArea') || document.querySelector('.result-area');
+                const c1 = await capture(main);
+                addCanvasAsPages(c1);
+
+                // ② 备注第二页（只有 remarks 存在时）
+                if (remarks.length > 0) {
+                    const printPage = document.getElementById('remarksPrint');
+                    const prevDisplay = printPage.style.display;
+                    printPage.style.display = 'block';             // 临时显示用于截图
+                    doc.addPage();
+                    const c2 = await capture(printPage);
+                    addCanvasAsPages(c2);
+                    printPage.style.display = prevDisplay;         // 还原
                 }
-                
-                // 恢复原始背景色
-                resultArea.style.backgroundColor = originalStyle;
-                
+
                 doc.save('数学练习题.pdf');
-            });
+                showToast('PDF导出成功！', 'success');
+            } catch (error) {
+                showToast('导出PDF失败：' + error.message, 'error');
+            }
         }
 
         // 初始化
@@ -1498,6 +1669,11 @@
             document.getElementById('showAnswers').addEventListener('click', toggleAnswers);
             document.getElementById('exportExcel').addEventListener('click', exportToExcel);
             document.getElementById('exportPDF').addEventListener('click', exportToPDF);
+
+            // 悬停预加载优化：用户一靠近按钮就后台加载库
+            document.getElementById('saveAsImage').addEventListener('mouseenter', () => Lib.html2canvas());
+            document.getElementById('exportExcel').addEventListener('mouseenter', () => Lib.xlsx());
+            document.getElementById('exportPDF').addEventListener('mouseenter', () => { Lib.jspdf(); Lib.html2canvas(); });
         });
     </script>
 </body>
